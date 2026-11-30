@@ -1,6 +1,6 @@
 //! Pixel types, image views, images and the format converter.
 
-use crate::{NodeMap, Pylon, Result, bytes, c_string, check, handle, out, sys};
+use crate::{NodeMap, Pylon, Result, c_string, check, handle, out, sys};
 use std::ffi::CStr;
 use std::ptr::NonNull;
 
@@ -135,9 +135,9 @@ impl PixelType {
         (value != sys::PYLON_PIXEL_TYPE_UNDEFINED).then_some(PixelType(value))
     }
 
-    /// `Pylon::ComputeStride`: bytes per row. None where rows have no byte stride: rows that are
-    /// not byte aligned and have no padding, planar YUV422 and YUV420; also for width 0 and for
-    /// UNDEFINED.
+    /// `Pylon::ComputeStride`: bytes per row. None where pylon cannot compute a byte stride: rows
+    /// that are not byte aligned and have no padding, planar YUV422 and YUV420; also for width 0
+    /// and for UNDEFINED.
     pub fn stride(self, width: u32, padding_x: usize) -> Result<Option<usize>> {
         // SAFETY: pylon_pixel_type_stride accepts any values.
         let stride = out(|stride| unsafe {
@@ -172,9 +172,9 @@ impl Orientation {
     pub const BOTTOM_UP: Self = Self(sys::PylonImageOrientation::PYLON_IMAGE_ORIENTATION_BOTTOM_UP);
 }
 
-/// Image memory with its layout, borrowed from a [`GrabResult`](crate::GrabResult), an [`Image`]
-/// or the caller, e.g. to convert it. Conversions check that `data` is large enough for the
-/// layout.
+/// Image memory with its layout, borrowed from a [`GrabResult`](crate::GrabResult) or an
+/// [`Image`], or built by the caller over its own memory as a conversion source.
+/// [`Converter::convert`] fails if `data` is too small for the layout.
 #[derive(Clone, Copy)]
 pub struct ImageView<'a> {
     pub data: &'a [u8],
@@ -197,8 +197,8 @@ impl<'a> ImageView<'a> {
             return None;
         }
         Some(ImageView {
-            // SAFETY: buffer is non-NULL and valid for 'a (caller contract).
-            data: unsafe { bytes(view.buffer, view.size) },
+            // SAFETY: buffer is non-NULL and covers size bytes for 'a (caller contract).
+            data: unsafe { std::slice::from_raw_parts(view.buffer.cast(), view.size) },
             pixel_type: PixelType(view.pixel_type),
             width: view.width,
             height: view.height,
@@ -221,6 +221,7 @@ impl<'a> ImageView<'a> {
 }
 
 /// `Pylon::CPylonImage`, the target of conversions. Its buffer is reused while large enough.
+#[derive(Debug)]
 pub struct Image {
     raw: NonNull<sys::PylonImage>,
     _pylon: Pylon,
@@ -256,6 +257,7 @@ impl Drop for Image {
 }
 
 /// `Pylon::CImageFormatConverter`.
+#[derive(Debug)]
 pub struct Converter {
     raw: NonNull<sys::PylonConverter>,
     _pylon: Pylon,
@@ -301,9 +303,9 @@ impl Converter {
 
     /// Converts the source into the destination. On failure the destination is empty. Fails with
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) when pylon would
-    /// mishandle the conversion: for an InconvertibleEdgeHandling other than SetZero, the default,
-    /// for the outputs YUV422_PLANAR and YUV420_PLANAR, and for source layouts too large for pylon
-    /// to compute their size.
+    /// mishandle the conversion: if InconvertibleEdgeHandling is not SetZero (the default), if the
+    /// output is YUV422_PLANAR or YUV420_PLANAR, or if the size of the source layout overflows 64
+    /// bits.
     pub fn convert(&mut self, destination: &mut Image, source: &ImageView<'_>) -> Result<()> {
         let source = source.raw();
         // SAFETY: both handles are live; the shim reads at most data.len() bytes of source

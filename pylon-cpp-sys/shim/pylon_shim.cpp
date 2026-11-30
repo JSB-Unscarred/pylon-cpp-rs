@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <string>
 #include <type_traits>
@@ -385,6 +386,10 @@ struct NodeCallback {
     }
 };
 
+// Serializes the calls that reach Pylon::CTlFactory, for which pylon documents no thread safety.
+// Recursive because destroying a camera runs drop callbacks, which may destroy another camera.
+std::recursive_mutex factory_mutex;
+
 } // namespace
 
 extern "C" {
@@ -487,6 +492,7 @@ PylonStatus pylon_device_info_keys(const PylonDeviceInfo* info, PylonStringCallb
 PylonStatus pylon_enumerate_devices(const PylonDeviceInfo* const* filters, size_t filter_count,
                                     PylonDeviceInfoCallback cb, void* ctx) {
     return guard([&] {
+        const std::lock_guard lock(factory_mutex);
         Pylon::CTlFactory& factory = Pylon::CTlFactory::GetInstance();
         Pylon::DeviceInfoList_t devices;
         if (filter_count == 0) {
@@ -510,6 +516,7 @@ PylonStatus pylon_enumerate_devices(const PylonDeviceInfo* const* filters, size_
 
 PylonStatus pylon_camera_create(const PylonDeviceInfo* info, PylonCamera** out) {
     return guard([&] {
+        const std::lock_guard lock(factory_mutex);
         Pylon::CTlFactory& factory = Pylon::CTlFactory::GetInstance();
         // new allocates before the device is created, and attaching a closed device does not
         // throw, so the device is never left unowned.
@@ -519,6 +526,7 @@ PylonStatus pylon_camera_create(const PylonDeviceInfo* info, PylonCamera** out) 
 }
 
 void pylon_camera_destroy(PylonCamera* camera) {
+    const std::lock_guard lock(factory_mutex);
     delete camera;
 }
 
@@ -681,7 +689,7 @@ PylonStatus pylon_node_text(PylonNode* node, PylonNodeText text, PylonStringCall
 PylonStatus pylon_node_register_callback(PylonNode* node, PylonNodeCallback cb, void* ctx,
                                          PylonDropCallback drop) {
     return guard([&] {
-        // shared_ptr calls drop itself if it cannot allocate, so ctx passes in every case.
+        // shared_ptr calls drop itself if it cannot allocate, so the shim owns ctx in every case.
         GenApi::Register(unwrap(node), NodeCallback{cb, std::shared_ptr<void>(ctx, drop)},
                          GenApi::cbPostOutsideLock);
     });
@@ -810,44 +818,41 @@ bool pylon_converter_has_destination_format(const PylonConverter* converter,
 
 PylonStatus pylon_converter_convert(PylonConverter* converter, PylonImage* destination,
                                     const PylonImageView* source) {
-    return guard([&] {
-        try {
-            if (converter->converter.InconvertibleEdgeHandling.GetValue() !=
-                Basler_ImageFormatConverterParams::InconvertibleEdgeHandling_SetZero) {
-                throw INVALID_ARGUMENT_EXCEPTION("InconvertibleEdgeHandling must be SetZero");
-            }
-            const Pylon::EPixelType output = converter->converter.OutputPixelFormat.GetValue();
-            if (output == Pylon::PixelType_YUV422planar ||
-                output == Pylon::PixelType_YUV420planar) {
-                throw INVALID_ARGUMENT_EXCEPTION("YUV422 and YUV420 planar outputs are unsupported");
-            }
-            const Pylon::EPixelType type = to_pixel_type(source->pixel_type);
-            const std::uint32_t bits_per_pixel = Pylon::BitPerPixel(type);
-            if (!layout_fits(bits_per_pixel, source->width, source->height, source->padding_x)) {
-                throw INVALID_ARGUMENT_EXCEPTION("Source image layout too large");
-            }
-            // pylon reads one byte past sources with less than 8 bits per pixel, so those are
-            // converted from a copy with a spare byte.
-            std::vector<std::uint8_t> copy;
-            const void* buffer = source->buffer;
-            if (bits_per_pixel < 8 && source->size != 0) {
-                const auto* bytes = static_cast<const std::uint8_t*>(source->buffer);
-                copy.reserve(source->size + 1);
-                copy.assign(bytes, bytes + source->size);
-                copy.push_back(0);
-                buffer = copy.data();
-            }
-            const auto orientation = static_cast<Pylon::EImageOrientation>(source->orientation);
-            converter->converter.Convert(destination->image, buffer, source->size, type,
-                                         source->width, source->height, source->padding_x,
-                                         orientation);
-        } catch (...) {
-            // pylon may allocate the destination before failing; releasing it leaves no unwritten
-            // memory visible.
-            destination->image.Release();
-            throw;
+    const PylonStatus status = guard([&] {
+        if (converter->converter.InconvertibleEdgeHandling.GetValue() !=
+            Basler_ImageFormatConverterParams::InconvertibleEdgeHandling_SetZero) {
+            throw INVALID_ARGUMENT_EXCEPTION("InconvertibleEdgeHandling must be SetZero");
         }
+        const Pylon::EPixelType output = converter->converter.OutputPixelFormat.GetValue();
+        if (output == Pylon::PixelType_YUV422planar || output == Pylon::PixelType_YUV420planar) {
+            throw INVALID_ARGUMENT_EXCEPTION("YUV422 and YUV420 planar outputs are unsupported");
+        }
+        const Pylon::EPixelType type = to_pixel_type(source->pixel_type);
+        const std::uint32_t bits_per_pixel = Pylon::BitPerPixel(type);
+        if (!layout_fits(bits_per_pixel, source->width, source->height, source->padding_x)) {
+            throw INVALID_ARGUMENT_EXCEPTION("Source image layout too large");
+        }
+        // pylon reads one byte past sources with less than 8 bits per pixel, so those are
+        // converted from a copy with a spare byte.
+        std::vector<std::uint8_t> copy;
+        const void* buffer = source->buffer;
+        if (bits_per_pixel < 8 && source->size != 0) {
+            const auto* bytes = static_cast<const std::uint8_t*>(source->buffer);
+            copy.reserve(source->size + 1);
+            copy.assign(bytes, bytes + source->size);
+            copy.push_back(0);
+            buffer = copy.data();
+        }
+        const auto orientation = static_cast<Pylon::EImageOrientation>(source->orientation);
+        converter->converter.Convert(destination->image, buffer, source->size, type, source->width,
+                                     source->height, source->padding_x, orientation);
     });
+    if (status != PYLON_OK) {
+        // pylon may allocate the destination before failing; releasing it leaves no unwritten
+        // memory visible. Release does not throw.
+        destination->image.Release();
+    }
+    return status;
 }
 
 } // extern "C"

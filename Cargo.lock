@@ -151,11 +151,11 @@ dependencies = [
 name = "pylon-cpp-rs"
 version = "0.1.0"
 dependencies = [
- "pylon-sys",
+ "pylon-cpp-sys",
 ]
 
 [[package]]
-name = "pylon-sys"
+name = "pylon-cpp-sys"
 version = "0.1.0"
 dependencies = [
  "bindgen",

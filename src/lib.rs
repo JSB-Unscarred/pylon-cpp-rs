@@ -7,28 +7,28 @@
 //! Every owned object ([`DeviceInfo`], [`Camera`], [`GrabResult`], [`Image`], [`Converter`]) holds
 //! a reference, and dropping the last reference terminates pylon, so this crate never initializes
 //! or terminates pylon concurrently. Create one `Pylon` per program and pass `&Pylon` to library
-//! code. Code that calls pylon directly is not covered by this rule. Pylon objects must not live in
-//! `thread_local!` storage: pylon must not be terminated while Windows holds the loader lock.
-//! Leaking a pylon object, e.g. with `mem::forget` or in a `static`, keeps pylon initialized until
-//! the process exits; `Pylon::new` then keeps failing, which is safe.
+//! code. Code that calls pylon directly is outside this guarantee. Objects of this crate must not
+//! live in `thread_local!` storage: their destructors run under the Windows loader lock, where
+//! pylon must not be terminated. Leaking one, e.g. with `mem::forget` or in a `static`, keeps
+//! pylon initialized until the process exits; `Pylon::new` then keeps failing, which is safe.
 //!
 //! [`PixelType`] and [`version`] work without a runtime (verified on Windows).
 //!
 //! # Threads and borrowing
 //!
 //! [`Camera`] is `Send + Sync`: pylon synchronizes it, so a worker thread can grab while another
-//! one stops grabbing; dropping it closes it. [`DeviceInfo`], [`GrabResult`], [`Image`] and
-//! [`Converter`] are `Send`. Node maps, nodes, image views and grab result buffers borrow the
-//! object they come from, so the borrow checker keeps them valid, and stay on its thread. GenApi
-//! serializes single node operations, but sequences such as selector plus value are not atomic.
-//! The rules for waiting, stopping and callbacks are on [`Camera::retrieve_result`],
-//! [`Camera::stop_grabbing`] and [`Camera::register_callback`].
+//! one stops grabbing. [`DeviceInfo`], [`GrabResult`], [`Image`] and [`Converter`] are `Send`.
+//! Node maps, nodes, image views and grab result buffers borrow the object they come from, so the
+//! borrow checker keeps them valid. Node maps and nodes stay on the thread that obtained them;
+//! image views and buffers can be read from any thread. GenApi serializes single node operations,
+//! but sequences such as selector plus value are not atomic. The rules for waiting, stopping and
+//! callbacks are on [`Camera::retrieve_result`], [`Camera::stop_grabbing`] and
+//! [`Camera::register_callback`].
 //!
-//! # Strings, timeouts and errors
+//! # Strings and timeouts
 //!
-//! Strings from pylon are decoded lossily as UTF-8. Timeouts are milliseconds; [`INFINITE`] waits
-//! forever. [`Error`] carries the description pylon gives, or this crate's own for a failure it
-//! detects itself.
+//! Strings from pylon are decoded lossily as UTF-8. Timeouts are in milliseconds; [`INFINITE`]
+//! waits forever.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
 
@@ -42,7 +42,7 @@ pub use camera::{
 pub use image::{Converter, Image, ImageView, Orientation, PixelType, PixelTypeInfo};
 pub use node::{AccessMode, Node, NodeMap, NodeType};
 
-use pylon_sys as sys;
+use pylon_cpp_sys as sys;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::fmt;
 use std::ptr::NonNull;
@@ -60,12 +60,13 @@ pub fn version() -> (u32, u32, u32, u32) {
 }
 
 /// Reference to the pylon runtime; see the [crate documentation](crate#runtime).
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Pylon {
     _runtime: Arc<Runtime>,
 }
 
 /// The one pylon initialization of this crate; terminates pylon when dropped.
+#[derive(Debug)]
 struct Runtime;
 
 /// True while a [`Runtime`] exists, including while it terminates pylon.
@@ -129,7 +130,6 @@ impl Error {
         self.kind
     }
 
-    /// The description of the failure, from pylon or from the checks of this crate.
     pub fn message(&self) -> &str {
         &self.message
     }
@@ -226,12 +226,12 @@ unsafe extern "C" fn push_string(ctx: *mut c_void, data: *const c_char, len: usi
     texts.push(String::from_utf8_lossy(text).into_owned());
 }
 
-/// Memory reported by the shim as slice; NULL or empty memory gives an empty slice.
+/// Memory reported by the shim as slice; NULL gives an empty slice.
 ///
 /// # Safety
 /// Unless `data` is NULL, it points to `len` bytes that stay valid and unchanged for `'a`.
 unsafe fn bytes<'a>(data: *const c_void, len: usize) -> &'a [u8] {
-    if data.is_null() || len == 0 {
+    if data.is_null() {
         &[]
     } else {
         // SAFETY: data is non-NULL and covers len bytes for 'a (caller contract).

@@ -37,7 +37,9 @@ type Config = (Vec<String>, Vec<String>);
 
 fn windows() -> Config {
     println!("cargo::rerun-if-env-changed=PYLON_DEV_DIR");
-    let dir = PathBuf::from(env::var("PYLON_DEV_DIR").expect("PYLON_DEV_DIR is not set"));
+    let dir = env::var("PYLON_DEV_DIR")
+        .expect("PYLON_DEV_DIR is not set; the pylon SDK installer sets it");
+    let dir = PathBuf::from(dir);
     (
         // The pylon headers select their import libraries through #pragma comment(lib).
         vec![format!("-I{}", dir.join("include").display()), "/EHsc".into()],
@@ -51,7 +53,9 @@ fn linux() -> Config {
     let pylon_config = |arg| {
         let tool = PathBuf::from(&root).join("bin").join("pylon-config");
         let output = Command::new(&tool).arg(arg).output();
-        let output = output.unwrap_or_else(|e| panic!("{}: {e}", tool.display()));
+        let output = output.unwrap_or_else(|e| {
+            panic!("{}: {e}; set PYLON_ROOT to the pylon installation", tool.display())
+        });
         assert!(output.status.success(), "{} {arg} failed", tool.display());
         String::from_utf8(output.stdout).unwrap()
     };
@@ -88,8 +92,8 @@ fn macos() -> Config {
     )
 }
 
-/// Writes src/bindings.rs. The header has the same ABI on every supported target, so the
-/// bindings are generated for each of them and must be identical.
+/// Writes src/bindings.rs. One file serves every supported target, so the bindings are
+/// generated for each of them and must be identical.
 #[cfg(feature = "bindgen")]
 fn generate_bindings() {
     const TARGETS: [&str; 5] = [

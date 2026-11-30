@@ -1,11 +1,12 @@
 [package]
-name = "pylon-sys"
+name = "pylon-cpp-sys"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.99"
 links = "pylon"
 
 [features]
-# Regenerates src/bindings.rs from shim/pylon_shim.h; requires libclang.
+# Maintainers only: rewrites src/bindings.rs from shim/pylon_shim.h; requires libclang and clang.
 bindgen = ["dep:bindgen"]
 
 [build-dependencies]

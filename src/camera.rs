@@ -8,16 +8,17 @@ use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-/// `Pylon::CDeviceInfo`, a property table keyed by the names of `Pylon::Key`, e.g. SerialNumber,
-/// ModelName, UserDefinedName, FullName, DeviceClass. Used as enumeration result, as enumeration
-/// filter and to select the device of a [`Camera`].
+/// `Pylon::CDeviceInfo`, a property table keyed by the values of the `Pylon::Key` constants, e.g.
+/// SerialNumber, ModelName, UserDefinedName, FullName, DeviceClass. Used as enumeration result, as
+/// enumeration filter and to select the device of a [`Camera`].
+#[derive(Debug)]
 pub struct DeviceInfo {
     raw: NonNull<sys::PylonDeviceInfo>,
     _pylon: Pylon,
 }
 
-// SAFETY: CDeviceInfo copies own their properties and have no thread affinity; DeviceInfo is not
-// Sync because it is unsynchronized (pylon_shim.h Threads).
+// SAFETY: a CDeviceInfo owns its properties and has no thread affinity; DeviceInfo is not Sync
+// because it is unsynchronized (pylon_shim.h Threads).
 unsafe impl Send for DeviceInfo {}
 
 impl DeviceInfo {
@@ -76,7 +77,7 @@ impl Pylon {
                 (&raw mut found).cast(),
             )
         };
-        // Wrapping owns the passed device infos, also those passed before a failure.
+        // Wrapped before the status check, so infos passed before a failure are released too.
         let found = found.into_iter().map(|raw| DeviceInfo { raw, _pylon: self.clone() }).collect();
         check(status).map(|()| found)
     }
@@ -109,6 +110,7 @@ pub enum GrabStrategy {
 /// `Pylon::CInstantCamera` with its device. The camera is closed when it is dropped; to change
 /// settings that apply only when opening (configuration, GrabCameraEvents), drop the camera and
 /// create it again.
+#[derive(Debug)]
 pub struct Camera {
     raw: NonNull<sys::PylonCamera>,
     /// [`thread_id`] of the thread waiting in retrieve_result or grab_one, 0 if none.
@@ -125,8 +127,9 @@ unsafe impl Send for Camera {}
 unsafe impl Sync for Camera {}
 
 impl Camera {
-    /// Creates the camera of the first device matching `device`, or of the first device found if
-    /// None. The camera is closed.
+    /// Creates the camera of the device that `device` identifies, or of the first device found if
+    /// None. Fails with [`ErrorKind::Runtime`] if `device` matches several devices or none. The
+    /// camera is closed.
     pub fn new(pylon: &Pylon, device: Option<&DeviceInfo>) -> Result<Camera> {
         let info = device.map_or(ptr::null(), |info| info.raw.as_ptr().cast_const());
         // SAFETY: info is NULL or a live device info; the handle is non-NULL on PYLON_OK
@@ -199,8 +202,8 @@ impl Camera {
         Ok(unsafe { NodeMap::from_raw(map) })
     }
 
-    /// `CInstantCamera::RegisterConfiguration` with `RegistrationMode_ReplaceAll`. Takes effect when
-    /// the camera opens, so call it before [`open`](Self::open),
+    /// `CInstantCamera::RegisterConfiguration` with `RegistrationMode_ReplaceAll`. Takes effect
+    /// when the camera opens, so call it before [`open`](Self::open),
     /// [`start_grabbing`](Self::start_grabbing) or [`grab_one`](Self::grab_one); on an open camera
     /// it returns Ok but has no effect.
     pub fn set_configuration(&self, configuration: Configuration) -> Result<()> {
@@ -219,11 +222,10 @@ impl Camera {
     }
 
     /// `CInstantCamera::StopGrabbing`. A thread waiting in
-    /// [`retrieve_result`](Self::retrieve_result) returns once a callback running there has
+    /// [`retrieve_result`](Self::retrieve_result) returns, after any callback running there has
     /// returned, with the result it already has or with None. Called from a callback running
-    /// inside `retrieve_result`, it stops grabbing when that call returns, i.e. with its result or
-    /// timeout; inside [`grab_one`](Self::grab_one) it does nothing, since `grab_one` stops by
-    /// itself.
+    /// inside `retrieve_result` or [`grab_one`](Self::grab_one), it stops grabbing only when that
+    /// call returns with its result or timeout.
     pub fn stop_grabbing(&self) {
         if self.waiter.load(Ordering::Relaxed) == thread_id() {
             // pylon crashes when grabbing stops inside its own RetrieveResult.
@@ -245,7 +247,7 @@ impl Camera {
     /// a callback running inside such a call.
     pub fn retrieve_result(&self, timeout_ms: u32) -> Result<Option<GrabResult>> {
         // SAFETY: raw is a live camera; `wait` admits one thread at a time.
-        self.wait(false, |result| unsafe {
+        self.wait(|result| unsafe {
             sys::pylon_camera_retrieve_result(self.raw.as_ptr(), timeout_ms, result)
         })
     }
@@ -255,17 +257,16 @@ impl Camera {
     /// the same failure.
     pub fn grab_one(&self, timeout_ms: u32) -> Result<Option<GrabResult>> {
         // SAFETY: raw is a live camera; `wait` admits one thread at a time.
-        self.wait(true, |result| unsafe {
+        self.wait(|result| unsafe {
             sys::pylon_camera_grab_one(self.raw.as_ptr(), timeout_ms, result)
         })
     }
 
     /// Runs a call that waits for a result; only one thread at a time may wait (pylon_shim.h).
-    /// Afterwards it stops grabbing if a callback of the call asked for it, unless the call
-    /// `stops_itself`.
+    /// Afterwards it stops grabbing if a callback of the call asked for it; after grab_one, which
+    /// has stopped already, that does nothing.
     fn wait(
         &self,
-        stops_itself: bool,
         call: impl FnOnce(&mut *mut sys::PylonGrabResult) -> sys::PylonStatus,
     ) -> Result<Option<GrabResult>> {
         let thread = thread_id();
@@ -275,7 +276,7 @@ impl Camera {
         let result = out(call);
         let stop = self.stop_requested.swap(false, Ordering::Relaxed);
         self.waiter.store(0, Ordering::Release);
-        if stop && !stops_itself {
+        if stop {
             self.stop_grabbing();
         }
         let result = NonNull::new(result?);
@@ -311,8 +312,8 @@ impl Camera {
     /// `f` runs on the thread that changes the node, possibly on several threads at once. Camera
     /// events (GrabCameraEvents enabled in the instant camera node map before opening) update their
     /// data nodes inside [`retrieve_result`](Self::retrieve_result) and
-    /// [`grab_one`](Self::grab_one), so their callbacks run there. Register after opening, before
-    /// sharing the camera: registering while callbacks run is not verified to be safe.
+    /// [`grab_one`](Self::grab_one), so their callbacks run there. Register after opening;
+    /// `&mut self` requires doing so before the camera is shared.
     ///
     /// Registrations last until the camera is dropped; `f` may still run during that drop, with
     /// event data nodes unreadable, and is dropped inside it. To stop reacting, check a flag in
@@ -320,9 +321,10 @@ impl Camera {
     ///
     /// Inside `f`, `retrieve_result` and `grab_one` of the same camera fail and
     /// [`stop_grabbing`](Self::stop_grabbing) is deferred as described there; when `f` runs inside
-    /// [`start_grabbing`](Self::start_grabbing), `stop_grabbing` deadlocks. Capture a `Weak<Camera>` if `f` needs the camera, since an `Arc` keeps it alive
-    /// forever. Read the data you need and send it to your own thread, ignoring send errors, since
-    /// the receiver may be gone while the camera drops.
+    /// [`start_grabbing`](Self::start_grabbing), `stop_grabbing` deadlocks. If `f` needs the
+    /// camera, build its `Arc` with `Arc::new_cyclic` and capture the `Weak<Camera>`. When `f`
+    /// sends data to another thread, ignore send errors: the receiver may be gone while the camera
+    /// drops.
     pub fn register_callback<F>(&mut self, name: &str, f: F) -> Result<()>
     where
         F: Fn(NodeMap<'_>, Node<'_>) + Send + Sync + 'static,
@@ -333,8 +335,8 @@ impl Camera {
         };
         let ctx = Box::into_raw(Box::new(Callback { map: map.raw, f }));
         // SAFETY: node belongs to the camera node map and is valid during the call; &mut self keeps
-        // other threads from changing nodes of the camera meanwhile. ctx passes to the shim in
-        // every case; the shim calls drop_callback::<F> at most once, after the last on_node::<F>
+        // other threads from changing nodes of the camera meanwhile. The shim takes ownership of
+        // ctx in every case and calls drop_callback::<F> at most once, after the last on_node::<F>
         // (pylon_shim.h).
         check(unsafe {
             sys::pylon_node_register_callback(
@@ -393,13 +395,14 @@ unsafe extern "C" fn drop_callback<F>(ctx: *mut c_void) {
 
 /// One grab result, `Pylon::CGrabResultPtr`. It may outlive its camera; while it lives, its buffer
 /// stays out of the grab queue.
+#[derive(Debug)]
 pub struct GrabResult {
     raw: NonNull<sys::PylonGrabResult>,
     _pylon: Pylon,
 }
 
 // SAFETY: grab results may be used from any thread (pylon_shim.h Threads); GrabResult is not Sync
-// because concurrent calls on one CGrabResultPtr are not documented.
+// because pylon documents CGrabResultData as not thread-safe.
 unsafe impl Send for GrabResult {}
 
 impl GrabResult {

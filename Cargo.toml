@@ -2,9 +2,10 @@
 name = "pylon-cpp-rs"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.99"
 
 [dependencies]
-pylon-sys = { path = "pylon-sys" }
+pylon-cpp-sys = { path = "pylon-cpp-sys" }
 
 [workspace]
-members = ["pylon-sys"]
+members = ["pylon-cpp-sys"]

@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use std::ptr::NonNull;
 
 /// Borrowed `GenApi::INodeMap`, valid while its camera, grab result or converter is borrowed.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct NodeMap<'a> {
     pub(crate) raw: NonNull<sys::PylonNodeMap>,
     _host: PhantomData<&'a ()>,
@@ -32,9 +32,9 @@ impl<'a> NodeMap<'a> {
 
     /// `CFeaturePersistence::LoadFromString`. Values are written without range checks; validation
     /// reports values outside the node ranges afterwards, when they are already written. Such
-    /// values can break the host, e.g. a converter MaxNumThreads below 1 makes pylon create threads
-    /// without limit, so write untrusted values with the typed setters. On failure some features
-    /// may already be written.
+    /// values can break the owner of the map, e.g. a converter MaxNumThreads below 1 makes pylon
+    /// create threads without limit, so write untrusted values with the typed setters. On failure
+    /// some features may already be written.
     pub fn load(self, features: &str, validate: bool) -> Result<()> {
         let features = c_string(features)?;
         // SAFETY: the map is valid for 'a; features is a C string.
@@ -51,7 +51,7 @@ impl<'a> NodeMap<'a> {
 /// Borrowed `GenApi::INode`, valid as long as its node map. The typed accessors fail with
 /// [`ErrorKind::DynamicCast`](crate::ErrorKind::DynamicCast) if the node does not implement the
 /// GenApi interface they use.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct Node<'a> {
     pub(crate) raw: NonNull<sys::PylonNode>,
     _map: PhantomData<&'a ()>,
@@ -176,8 +176,9 @@ impl<'a> Node<'a> {
 
     /// Entries of an enumeration; their access mode tells whether they can be selected.
     pub fn entries(self) -> Result<Vec<Node<'a>>> {
-        // SAFETY: the node is valid for 'a; cb and ctx come from `nodes`.
-        nodes(|cb, ctx| unsafe { sys::pylon_enumeration_entries(self.raw.as_ptr(), cb, ctx) })
+        // SAFETY: the node is valid for 'a; cb and ctx come from `nodes`; the entries belong to the
+        // node map of the node.
+        unsafe { nodes(|cb, ctx| sys::pylon_enumeration_entries(self.raw.as_ptr(), cb, ctx)) }
     }
 
     /// `IEnumEntry::GetSymbolic`, the value [`set_value`](Self::set_value) selects the entry with.
@@ -188,19 +189,22 @@ impl<'a> Node<'a> {
 
     /// Features of a category.
     pub fn features(self) -> Result<Vec<Node<'a>>> {
-        // SAFETY: the node is valid for 'a; cb and ctx come from `nodes`.
-        nodes(|cb, ctx| unsafe { sys::pylon_category_features(self.raw.as_ptr(), cb, ctx) })
+        // SAFETY: the node is valid for 'a; cb and ctx come from `nodes`; the features belong to
+        // the node map of the node.
+        unsafe { nodes(|cb, ctx| sys::pylon_category_features(self.raw.as_ptr(), cb, ctx)) }
     }
 }
 
-/// Nodes a shim function passes to its node callback, all of the node map of `'a`.
-fn nodes<'a>(
+/// Nodes a shim function passes to its node callback.
+///
+/// # Safety
+/// `call` passes only nodes of a node map that stays valid for `'a`.
+unsafe fn nodes<'a>(
     call: impl FnOnce(sys::PylonNodeCallback, *mut c_void) -> sys::PylonStatus,
 ) -> Result<Vec<Node<'a>>> {
     let mut found = Vec::<NonNull<sys::PylonNode>>::new();
     check(call(Some(push_handle), (&raw mut found).cast()))?;
-    // SAFETY: entries and features belong to the node map of the queried node, so they stay valid
-    // for 'a.
+    // SAFETY: the nodes stay valid for 'a (caller contract).
     Ok(found.into_iter().map(|node| unsafe { Node::from_raw(node) }).collect())
 }
 

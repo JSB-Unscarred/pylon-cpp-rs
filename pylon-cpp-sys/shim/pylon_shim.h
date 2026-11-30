@@ -1,11 +1,12 @@
 /*
- * pylon_shim.h - C ABI over the Basler pylon C++ SDK (pylon 12).
+ * pylon_shim.h - C ABI over the Basler pylon C++ SDK 12 (tested with 12.5.2 from the pylon
+ * Software Suite 26.10).
  *
  * Handles    Owned handles are released with their *_destroy function. Borrowed handles
  *            (PylonNodeMap, PylonNode, image buffers) are never released; each accessor states
- *            how long they stay valid. Handle arguments are non-NULL unless stated otherwise;
- *            so are handles written to out parameters on PYLON_OK, returned handles, handles
- *            passed to callbacks, PylonPixelTypeInfo.name and pylon_last_error().
+ *            how long they stay valid. Unless stated otherwise, handles are non-NULL: as
+ *            arguments, in out parameters on PYLON_OK, as return values and in callbacks.
+ *            PylonPixelTypeInfo.name and pylon_last_error() are never NULL.
  * Errors     Functions returning PylonStatus turn every C++ exception into a status; the
  *            description of the last failure on the calling thread is returned by
  *            pylon_last_error(). Out parameters are meaningful only on PYLON_OK. Functions
@@ -18,11 +19,15 @@
  *            bindgen output are the same on every platform. Values reported by pylon may lie
  *            outside the listed constants.
  * Threads    PylonCamera is synchronized by pylon, but only one thread at a time may wait in
- *            pylon_camera_retrieve_result or pylon_camera_grab_one. PylonGrabResult may be used
- *            from any thread. PylonDeviceInfo, PylonConverter and PylonImage are unsynchronized.
- *            Single node operations are serialized by the node map lock; sequences such as
- *            selector plus value are not atomic.
- * Runtime    Every object must be destroyed before the last pylon_terminate().
+ *            pylon_camera_retrieve_result or pylon_camera_grab_one. PylonGrabResult,
+ *            PylonDeviceInfo, PylonConverter and PylonImage may be used from any thread, but
+ *            only by one thread at a time. Single node operations are serialized by the node
+ *            map lock; sequences such as selector plus value are not atomic. The shim
+ *            serializes pylon_enumerate_devices, pylon_camera_create and pylon_camera_destroy,
+ *            since pylon documents no thread safety for CTlFactory.
+ * Runtime    pylon_initialize() and pylon_terminate() must not run concurrently (pylon documents
+ *            no thread safety for them) or inside DllMain. Every object must be destroyed
+ *            before the last pylon_terminate().
  */
 
 #ifndef PYLON_SHIM_H
@@ -67,13 +72,13 @@ typedef enum PylonStatus : int32_t {
     PYLON_ERROR_UNKNOWN           /* any other C++ exception */
 } PylonStatus;
 
-/* Receives one string; data is not NUL-terminated by contract. */
+/* Receives one string of len bytes; data need not be NUL-terminated. */
 typedef void (*PylonStringCallback)(void* ctx, const char* data, size_t len);
 
 /* Receives one borrowed node. */
 typedef void (*PylonNodeCallback)(void* ctx, PylonNode* node);
 
-/* Receives one device info; the callee owns it. */
+/* Receives one device info and takes ownership of it. */
 typedef void (*PylonDeviceInfoCallback)(void* ctx, PylonDeviceInfo* info);
 
 /* Releases a ctx whose ownership was passed to the shim. */
@@ -229,7 +234,7 @@ typedef struct PylonPixelTypeInfo {
 /* Properties of a pixel type. Fails for values that are not pixel types, e.g. UNDEFINED. */
 PylonStatus pylon_pixel_type_info(uint32_t pixel_type, PylonPixelTypeInfo* out);
 
-/* CPixelTypeMapper::GetPylonPixelTypeByName, e.g. the symbolic of the camera PixelFormat.
+/* CPixelTypeMapper::GetPylonPixelTypeByName, e.g. for the symbolic of the camera PixelFormat.
  * Returns PYLON_PIXEL_TYPE_UNDEFINED for unknown names. */
 uint32_t pylon_pixel_type_from_name(const char* name);
 
@@ -261,8 +266,8 @@ typedef struct PylonImageView {
 /* ============================================================================================
  * Device info
  *
- * Pylon::CDeviceInfo is a property table; keys are the names of Pylon::Key, e.g. SerialNumber,
- * ModelName, UserDefinedName, FullName, DeviceClass.
+ * Pylon::CDeviceInfo is a property table; keys are the values of the Pylon::Key constants, e.g.
+ * SerialNumber, ModelName, UserDefinedName, FullName, DeviceClass.
  * ========================================================================================== */
 
 /* Empty device info, used as enumeration filter or to select a device. */
@@ -290,7 +295,7 @@ PylonStatus pylon_enumerate_devices(const PylonDeviceInfo* const* filters, size_
  * Camera
  *
  * A camera holds its device from pylon_camera_create until pylon_camera_destroy, which is also
- * the only way to close it; after a device removal the camera is destroyed and created again.
+ * the only way to close it. After a device removal, destroy the camera and create a new one.
  * ========================================================================================== */
 
 typedef enum PylonNodeMapKind : int32_t {
@@ -348,8 +353,8 @@ PylonStatus pylon_camera_set_configuration(PylonCamera* camera, PylonConfigurati
 PylonStatus pylon_camera_start_grabbing(PylonCamera* camera, PylonGrabStrategy strategy,
                                         size_t max_images);
 
-/* CInstantCamera::StopGrabbing. A thread waiting in pylon_camera_retrieve_result returns once a
- * node callback running there has returned. Must not be called from a node callback that runs
+/* CInstantCamera::StopGrabbing. A thread waiting in pylon_camera_retrieve_result returns, after
+ * any node callback running there has returned. Must not be called from a node callback that runs
  * inside pylon_camera_retrieve_result or pylon_camera_grab_one of the same camera (pylon crashes)
  * or inside pylon_camera_start_grabbing (pylon hangs). */
 void pylon_camera_stop_grabbing(PylonCamera* camera);
@@ -484,12 +489,12 @@ PylonStatus pylon_node_text(PylonNode* node, PylonNodeText text, PylonStringCall
 
 /* GenApi::Register. cb runs on the thread that changes the node, outside the node map lock,
  * possibly on several threads at once. Camera events update their data nodes (e.g.
- * EventExposureEndFrameID) inside pylon_camera_retrieve_result and pylon_camera_grab_one once
- * GrabCameraEvents is enabled in the INSTANT_CAMERA node map before pylon_camera_open.
- * ctx passes to the shim in every case: drop(ctx) runs at most once, after the last cb, when the
- * node map ends, i.e. inside pylon_camera_destroy for the DEVICE map. A failed call may run
- * drop(ctx) before it returns. Registrations cannot be removed:
- * GenApi::Deregister neither waits for running callbacks nor tolerates concurrent ones. */
+ * EventExposureEndFrameID) inside pylon_camera_retrieve_result and pylon_camera_grab_one if
+ * GrabCameraEvents was enabled in the INSTANT_CAMERA node map before pylon_camera_open.
+ * The shim takes ownership of ctx in every case: drop(ctx) runs at most once, after the last cb,
+ * when the node map ends, i.e. inside pylon_camera_destroy for the DEVICE map. A failed call may
+ * run drop(ctx) before it returns. Registrations cannot be removed: GenApi::Deregister neither
+ * waits for running callbacks nor tolerates concurrent ones. */
 PylonStatus pylon_node_register_callback(PylonNode* node, PylonNodeCallback cb, void* ctx,
                                          PylonDropCallback drop);
 
@@ -547,8 +552,8 @@ PylonStatus pylon_converter_create(PylonConverter** out);
 void pylon_converter_destroy(PylonConverter* converter);
 
 /* CImageFormatConverter::GetNodeMap: Gamma, MonoConversionMethod, OutputBitAlignment,
- * OutputOrientation, OutputPaddingX, InconvertibleEdgeHandling, MaxNumThreads, ...
- * Valid until the converter is destroyed. */
+ * OutputOrientation, OutputPaddingX, MaxNumThreads, ... InconvertibleEdgeHandling must stay
+ * SetZero, see pylon_converter_convert. Valid until the converter is destroyed. */
 PylonNodeMap* pylon_converter_node_map(PylonConverter* converter);
 
 /* CImageFormatConverter::OutputPixelFormat. */
