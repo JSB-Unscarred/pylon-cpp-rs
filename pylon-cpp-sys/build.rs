@@ -1,5 +1,5 @@
 //! Compiles the C shim and links it against pylon. With the `bindgen` feature it first regenerates
-//! src/bindings.rs.
+//! src/bindings.rs. On docs.rs it does nothing.
 
 use std::env;
 use std::path::PathBuf;
@@ -7,6 +7,11 @@ use std::process::Command;
 
 fn main() {
     println!("cargo::rerun-if-changed=shim");
+
+    // docs.rs has no pylon SDK; rustdoc needs only the committed bindings.
+    if env::var_os("DOCS_RS").is_some() {
+        return;
+    }
 
     #[cfg(feature = "bindgen")]
     generate_bindings();

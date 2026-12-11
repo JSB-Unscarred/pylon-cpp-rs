@@ -1,11 +1,25 @@
 [package]
 name = "pylon-cpp-rs"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.99"
+description = "Safe Rust bindings for the Basler pylon C++ SDK"
+keywords = ["basler", "pylon", "camera", "genicam", "machine-vision"]
+categories = ["api-bindings", "hardware-support", "computer-vision"]
+readme = "README.md"
+exclude = ["AGENTS.md", "CLAUDE.md"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
-pylon-cpp-sys = { path = "pylon-cpp-sys" }
+pylon-cpp-sys = { path = "pylon-cpp-sys", version = "0.1.0" }
 
 [workspace]
 members = ["pylon-cpp-sys"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+repository = "https://github.com/JSB-Unscarred/pylon-cpp-rs"

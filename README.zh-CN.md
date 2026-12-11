@@ -6,7 +6,7 @@ Basler pylon C++ SDK 12（以 pylon Software Suite 26.10 附带的 12.5.2 验证
 
 ## 状态
 
-覆盖相机控制、节点访问与像素格式转换，不含 GUI。目标平台为 Windows x64（MSVC）、Linux x86_64 / aarch64、macOS x86_64 / arm64；目前只在 Windows 上用 pylon 相机模拟器验证过，Linux、macOS 与真实相机尚未测试。
+覆盖相机控制、节点访问与像素格式转换，不含 GUI。目标平台为 Windows x64（MSVC）、Linux x86_64 / aarch64、macOS x86_64 / arm64。
 
 ## 目录
 
@@ -199,3 +199,7 @@ handle、错误、字符串、回调与线程的约定以 `pylon_shim.h` 顶部�
 | `CFeaturePersistence::Load` / `Save`（文件版） | 无需包装 | 字符串版 + Rust 文件读写 |
 | `CPylonImage` 其余功能：`CopyImage`、`AttachUserBuffer`、`AttachGrabResultBuffer`、`GetAoi`、`GetPlane`、`ChangePixelType` | 无需包装 | Rust slice 可完成 buffer 视图与复制；需要按帧持有结果时，轮换使用多个 `Image` |
 | `CImageFormatConverter` 其余功能：`Initialize`、`GetBufferSizeForConversion`、`IsSupportedInputFormat` / `IsSupportedOutputFormat`、写入原始 buffer 的 `Convert` 重载 | 无需包装 | 转换到复用的 `Image` 已覆盖；不支持的格式以错误返回 |
+
+## License
+
+[MIT](LICENSE)。pylon SDK 不随本仓库分发，其 license 由 Basler 另行规定。

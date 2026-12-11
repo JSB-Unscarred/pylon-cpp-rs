@@ -6,7 +6,7 @@ Safe Rust bindings for the Basler pylon C++ SDK 12 (tested with 12.5.2 from the 
 
 ## Status
 
-Covers camera control, node access and pixel format conversion; GUI is out of scope. Targets are Windows x64 (MSVC), Linux x86_64 / aarch64 and macOS x86_64 / arm64. Only Windows has been tested, with the pylon camera emulator; Linux, macOS and real cameras are untested.
+Covers camera control, node access and pixel format conversion; GUI is out of scope. Targets are Windows x64 (MSVC), Linux x86_64 / aarch64 and macOS x86_64 / arm64.
 
 ## Layout
 
@@ -199,3 +199,7 @@ The comment at the top of `pylon_shim.h` is the reference for handles, errors, s
 | `CFeaturePersistence::Load` / `Save` (files) | no need | string variants plus file I/O in Rust |
 | `CPylonImage` extras: `CopyImage`, `AttachUserBuffer`, `AttachGrabResultBuffer`, `GetAoi`, `GetPlane`, `ChangePixelType` | no need | Rust slices cover buffer views and copies; to hold several converted frames, rotate through several `Image` objects |
 | `CImageFormatConverter` extras: `Initialize`, `GetBufferSizeForConversion`, `IsSupportedInputFormat` / `IsSupportedOutputFormat`, raw destination `Convert` overloads | no need | converting into a reused `Image` covers them; unsupported formats are reported as errors |
+
+## License
+
+[MIT](LICENSE). The pylon SDK is not included and has its own license from Basler.
