@@ -1,5 +1,6 @@
 //! Compiles the C shim and links it against pylon. With the `bindgen` feature it first regenerates
-//! src/bindings.rs. On docs.rs it does nothing.
+//! src/bindings.rs. Without the pylon SDK it compiles nothing, so that checking and documenting
+//! still work, and makes linking fail on a library named `pylon_sdk_not_found`.
 
 use std::env;
 use std::path::PathBuf;
@@ -8,20 +9,19 @@ use std::process::Command;
 fn main() {
     println!("cargo::rerun-if-changed=shim");
 
-    // docs.rs has no pylon SDK; rustdoc needs only the committed bindings.
-    if env::var_os("DOCS_RS").is_some() {
-        return;
-    }
-
     #[cfg(feature = "bindgen")]
     generate_bindings();
 
     // Build scripts run on the host, so the target comes from Cargo rather than from cfg.
-    let (cflags, links) = match env::var("CARGO_CFG_TARGET_OS").unwrap().as_str() {
+    let config = match env::var("CARGO_CFG_TARGET_OS").unwrap().as_str() {
         "windows" => windows(),
         "linux" => linux(),
         "macos" => macos(),
         os => panic!("pylon is not supported on {os}"),
+    };
+    let Some((cflags, links)) = config else {
+        println!("cargo::rustc-link-lib=pylon_sdk_not_found");
+        return;
     };
 
     let mut build = cc::Build::new();
@@ -37,30 +37,31 @@ fn main() {
     }
 }
 
-/// Compiler flags for the shim and link instructions for pylon.
-type Config = (Vec<String>, Vec<String>);
+/// Compiler flags for the shim and link instructions for pylon; `None` without the SDK.
+type Config = Option<(Vec<String>, Vec<String>)>;
 
 fn windows() -> Config {
     println!("cargo::rerun-if-env-changed=PYLON_DEV_DIR");
-    let dir = env::var("PYLON_DEV_DIR")
-        .expect("PYLON_DEV_DIR is not set; the pylon SDK installer sets it");
-    let dir = PathBuf::from(dir);
-    (
+    // Set by the pylon SDK installer.
+    let dir = PathBuf::from(env::var_os("PYLON_DEV_DIR")?);
+    Some((
         // The pylon headers select their import libraries through #pragma comment(lib).
         vec![format!("-I{}", dir.join("include").display()), "/EHsc".into()],
         vec![format!("rustc-link-search=native={}", dir.join("lib").join("x64").display())],
-    )
+    ))
 }
 
 fn linux() -> Config {
     println!("cargo::rerun-if-env-changed=PYLON_ROOT");
     let root = env::var("PYLON_ROOT").unwrap_or_else(|_| "/opt/pylon".into());
+    let tool = PathBuf::from(root).join("bin").join("pylon-config");
+    println!("cargo::rerun-if-changed={}", tool.display());
+    if !tool.exists() {
+        return None;
+    }
     let pylon_config = |arg| {
-        let tool = PathBuf::from(&root).join("bin").join("pylon-config");
         let output = Command::new(&tool).arg(arg).output();
-        let output = output.unwrap_or_else(|e| {
-            panic!("{}: {e}; set PYLON_ROOT to the pylon installation", tool.display())
-        });
+        let output = output.unwrap_or_else(|e| panic!("{}: {e}", tool.display()));
         assert!(output.status.success(), "{} {arg} failed", tool.display());
         String::from_utf8(output.stdout).unwrap()
     };
@@ -76,7 +77,7 @@ fn linux() -> Config {
             }
         })
         .collect();
-    (cflags, links)
+    Some((cflags, links))
 }
 
 fn macos() -> Config {
@@ -84,8 +85,13 @@ fn macos() -> Config {
     let root = PathBuf::from(
         env::var("PYLON_ROOT").unwrap_or_else(|_| "/Library/Frameworks/pylon.framework".into()),
     );
+    let library = root.join("pylon");
+    println!("cargo::rerun-if-changed={}", library.display());
+    if !library.exists() {
+        return None;
+    }
     let frameworks = root.parent().expect("PYLON_ROOT is a framework path").display();
-    (
+    Some((
         vec![
             format!("-F{frameworks}"),
             format!("-I{}", root.join("Headers").join("GenICam").display()),
@@ -94,7 +100,7 @@ fn macos() -> Config {
             format!("rustc-link-search=framework={frameworks}"),
             "rustc-link-lib=framework=pylon".into(),
         ],
-    )
+    ))
 }
 
 /// Writes src/bindings.rs. One file serves every supported target, so the bindings are

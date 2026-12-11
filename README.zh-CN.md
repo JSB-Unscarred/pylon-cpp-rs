@@ -33,6 +33,8 @@ pylon C++ SDK 12 与 C++17 编译器。`pylon-cpp-sys/build.rs` 按下表定位 
 
 Linux 与 macOS 上 runpath 由最终二进制自己设置：Cargo 的链接参数只作用于输出它的 package 自身的二进制，`pylon-cpp-sys` 无法代劳。
 
+找不到 SDK 时 build script 不编译任何东西：`cargo check`、`cargo clippy`、`cargo doc` 照常可用，链接则因找不到名为 `pylon_sdk_not_found` 的库而失败。
+
 ## 示例
 
 ```rust

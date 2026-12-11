@@ -33,6 +33,8 @@ The pylon C++ SDK 12 and a C++17 compiler. `pylon-cpp-sys/build.rs` locates the 
 
 On Linux and macOS the final binary sets the runpath itself: Cargo passes link arguments only to the binaries of the package that emits them, so `pylon-cpp-sys` cannot do it.
 
+Without the SDK the build script compiles nothing: `cargo check`, `cargo clippy` and `cargo doc` still work, and linking fails on a library named `pylon_sdk_not_found`.
+
 ## Example
 
 ```rust
